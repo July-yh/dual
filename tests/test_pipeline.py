@@ -159,6 +159,11 @@ def test_backtest_uses_fixed_capacity_and_separate_outcomes(report):
     for key in ("A-S0", "A-S1", "A-S2"):
         assert scores[key]["precision"] == scores[key]["hits"] / report["k"]
         assert 0 <= scores[key]["brier"] <= 1
+        assert scores[key]["log_score"] < 0
+        assert 0 <= scores[key]["coverage_95"] <= 1
+        assert scores[key]["interval_width_density"] >= 0
+        assert scores[key]["rmse_density"] >= scores[key]["mae_density"]
+        assert scores[key]["r2_density"] <= 1
     assert "metrics" not in report
     with pytest.raises(ValueError, match="Threshold window"):
         backtest(sample(), 10)

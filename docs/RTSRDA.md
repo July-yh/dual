@@ -28,6 +28,21 @@ python -m rtsrda run runs/local/bundle.json --events runs/local/events.json --si
 
 网页侧栏可载入 `report.json`。有边界时画本地多边形，无边界时显示概率排序。现场复核页可下载 `review.json`。在下一批次使用 `run ... --feedback runs/local/review.json`。复核记录的 `available_at` 决定生效时间，把今天的复核导入历史发布包不会改写当时的判断。每次发布建议使用独立的 `--out` 目录，重复使用会覆盖同名输出。
 
+<a id="tpe-replay"></a>
+### 复现月末 TPE 对照
+
+先运行上面的 `beijing` 生成无天气输入包。以下示例假设已运行 `forecasting/02_code/run_asof_tpe.py`，将输出目录换成自己的月末实验目录。
+
+```sh
+python -m rtsrda backtest runs/local/bundle.json --first-target 25 --tuning-dir runs/asof_tpe --out runs/tuned_no_weather
+python -m rtsrda backtest runs/local/bundle.json --first-target 25 --tuning-dir runs/asof_tpe --assume-workbook-forecasts forecasting/03_data/Beijing_area_risk_corrected.xlsx --out runs/archive_replay
+python -m rtsrda run runs/local/bundle.json --tuning-dir runs/asof_tpe --out runs/tuned_release
+```
+
+第一条只迁移树和状态候选配置，保留无天气输入。第二条只用于重放原研究的天气可得性假设。工作簿的气象值缺少签发时间，结果标记为 `workbook_assumed_forecast_unverified`，不可当作独立验证了签发时间的实时成绩。第三条发布下一期预警，沿用第一条的输入口径。实际发布需要天气时，用有签发时间的 `--forecasts` 重新生成输入包。
+
+`--tuning-dir` 读取 `selected_tree.json` 和 `selected_state_study.json`，要求月末特征版本 `month_end_asof_v1`。恢复树配置、第 5 期开始训练的约定和完整候选网格（含 `extra_state_pairs`）。每期重训共享树，更新截距、持续参数与扰动方差，不载入旧状态、预测或分数。报告中 `overlaps_development` 表示评价时间是否与选参期重合。选参目标为 A-S2 时，三模型共享该树的比较只能解释共同基线下的状态增量。独立比较各模型的最优性能需要在相同的调参预算下分别选择配置并留出新时段。
+
 ## 2. 通用输入
 
 其他研究区域可直接按示例创建 UTF-8 JSON，跳过北京转换。所有时间采用含 UTC 偏移量的 ISO 8601 格式。各表中的 `area_id` 是同一非空字符串，点位在区域内以 `site_id` 标识。所有面积与密度阈值使用一致的面积单位。
@@ -81,5 +96,7 @@ python -m rtsrda run runs/local/bundle.json --events runs/local/events.json --si
 ## 5. 如何解读验证结果
 
 `backtest` 对每个目标期重新拟合，并在单独的 `evaluation.json` 内用实际结果评分。A-S0 固定状态为零，A-S1 只允许额外波动，A-S2 允许跨期记忆，也可能估得零持续性。`state_mean_zero` 是同次 A-S2 的解释对照。`mean_density` 只用于排序，没有 Brier 分数。`summary` 给出总命中和各期指标的等权平均。无阳性期不计算 AP 与召回。情境中调入和调出的真实高风险数均相对于同次均值置零名单。
+
+`summary` 同时给出密度 MAE、RMSE、逐期 R²、计数预测对数评分、95% 计数区间覆盖率及按面积换算的平均区间宽度。每项先在各期独立计算，再等权平均。真实密度为常数的时期不计算 R²。汇总命中数相同也可能有不同名单和概率质量。可按 `periods[].parameters` 逐期核对动态模型实际选中的参数，并从 `periods[].metrics` 对照同一期的收益和损失。
 
 自动测试覆盖时点、重复记录、概率复算、缺证和冲突、规则回退、工程反馈和网页操作。独立留出期的预测增益、专家盲评的首查适当性和干预后的安全效果需要分别检验。

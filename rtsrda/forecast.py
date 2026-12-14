@@ -72,10 +72,12 @@ def _prepare(panel, weights, features):
     return train, target, list(x.columns), dict(zip(ids, observed[-1].tolist()))
 
 
-def forecast(panel: pd.DataFrame, weights: dict, config: dict) -> list[dict]:
+def forecast(
+    panel: pd.DataFrame, weights: dict, config: dict, *, with_distributions=False
+) -> list[dict]:
     """Fit through t and issue t+1 forecasts. Last-period counts must be blank.
 
-    Callers provide as-of covariates and a fixed density threshold. Only period 1
+    Callers provide as-of covariates and a fixed density threshold. At least period 1
     is omitted from fitting, as its preceding neighborhood density is unavailable.
     Historical baselines are refitted diagnostics, not out-of-sample forecasts.
     """
@@ -84,12 +86,16 @@ def forecast(panel: pd.DataFrame, weights: dict, config: dict) -> list[dict]:
     if not np.isfinite(threshold) or threshold <= 0:
         raise ValueError("A positive, finite density threshold is required")
     train, target, columns, recent = _prepare(panel, weights, features)
+    first = config.get("training_start", 2)
+    if type(first) is not int or not 2 <= first <= train.week.max():
+        raise ValueError("training_start must be between 2 and the last observed period")
+    train = train.loc[train.week >= first]
     ids = list(recent)
     power, trees = config.get("power", 1.5), config.get("trees", 60)
     study = core.Study(
         powers=(power,),
         trees=(trees,),
-        extra_state_pairs=(),
+        extra_state_pairs=tuple(tuple(pair) for pair in config.get("extra_state_pairs", [])),
         rhos=tuple(config.get("rhos", core.Study.rhos)),
         qs=tuple(config.get("qs", core.Study.qs)),
     )
@@ -108,19 +114,26 @@ def forecast(panel: pd.DataFrame, weights: dict, config: dict) -> list[dict]:
     areas = target[core.AREA].to_numpy(float)
     cutoffs = core.count_threshold(areas, threshold)
     # S0 and S1 have rho=0. Their prior means are zero and their variances are q.
-    ablations = {}
+    distributions = {}
     for kind in ("S0", "S1"):
         fit = fits[kind]
         prior = filt.forecast(
             areas, f + fit["a"], np.zeros_like(f), np.full_like(f, fit["q"]), threshold
         )
-        ablations[f"A-{kind}"] = prior["high_risk_probability"]
+        distributions[f"A-{kind}"] = (
+            prior,
+            f + fit["a"],
+            np.zeros_like(f),
+            np.full_like(f, fit["q"]),
+        )
 
     a, rho, q = (float(fits["S2"][key]) for key in ("a", "rho", "q"))
     _, (m, v), trace = filt.filter_history(blocks, a, rho, q, save=True)
     mean, variance = rho * m, rho**2 * v + q
     prediction = filt.forecast(areas, f + a, mean, variance, threshold)
     neutral = filt.forecast(areas, f + a, np.zeros_like(mean), variance, threshold)
+    distributions["A-S2"] = (prediction, f + a, mean, variance)
+    distributions["state_mean_zero"] = (neutral, f + a, np.zeros_like(mean), variance)
     # Align refiltered moments with the observations and the same origin's baseline.
     trace["count"] = train[core.COUNT].to_numpy(int)
     trace["density"] = train[core.RISK].to_numpy(float)
@@ -179,7 +192,23 @@ def forecast(panel: pd.DataFrame, weights: dict, config: dict) -> list[dict]:
                     "trees": trees,
                     "nodes": study.nodes,
                 },
-                "ablations": {name: float(p[i]) for name, p in ablations.items()},
+                "ablations": {
+                    name: float(distributions[name][0]["high_risk_probability"][i])
+                    for name in ("A-S0", "A-S1")
+                },
             }
         )
+        if with_distributions:
+            # Frozen prior summaries for the evaluator. No outcome enters this function.
+            rows[-1]["count_models"] = {
+                name: dict(
+                    log_baseline=float(np.log(areas[i]) + b[i]),
+                    state_mean=float(mu[i]),
+                    state_variance=float(var[i]),
+                    density=float(pred["risk_pred"][i]),
+                    low=int(pred["interval_low_count"][i]),
+                    high=int(pred["interval_high_count"][i]),
+                )
+                for name, (pred, b, mu, var) in distributions.items()
+            }
     return rows

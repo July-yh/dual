@@ -54,6 +54,17 @@ def main():
     evaluate.add_argument("bundle", type=Path)
     evaluate.add_argument("--first-target", type=int, required=True)
     evaluate.add_argument("--out", type=Path, required=True)
+    for action in (run, evaluate):
+        action.add_argument(
+            "--tuning-dir",
+            type=Path,
+            help="month-end selected tree and state grid (recalibrate every origin)",
+        )
+    evaluate.add_argument(
+        "--assume-workbook-forecasts",
+        type=Path,
+        help="historical sensitivity only: assume workbook weather was forecast at issue",
+    )
     args = parser.parse_args()
     if args.command == "beijing":
         from .research import beijing
@@ -69,8 +80,16 @@ def main():
         print(f"Saved {len(data['areas'])} areas, through {args.origin}: {args.out}")
         return
     data = sample() if args.command == "demo" else json.loads(read(args.bundle))
+    if args.command in ("backtest", "run") and args.tuning_dir:
+        from .research import load_tuning
+
+        data["settings"].update(load_tuning(args.tuning_dir))
     if args.command == "backtest":
-        scores = backtest(data, args.first_target)
+        scores = backtest(data, args.first_target, workbook_weather=args.assume_workbook_forecasts)
+        if scores["overlaps_development"]:
+            print("Development replay: evaluated periods overlap hyperparameter selection.")
+        if args.assume_workbook_forecasts:
+            print("Sensitivity only: workbook forecast vintages are not independently verified.")
         write(args.out / "evaluation.json", scores)
         print(f"Scored {len(scores['periods'])} origins: {args.out}")
         return

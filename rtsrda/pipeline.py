@@ -10,7 +10,7 @@ from statistics import mean
 from . import SCHEMA_VERSION
 from .decision import decide
 from .evidence import analyze_area, snapshot_events
-from .forecast import forecast
+from .forecast import core, forecast
 from .inputs import instant, prepare, history, positive_int
 
 
@@ -133,6 +133,9 @@ def release(data, client=None):
                 "tree_params",
                 "rhos",
                 "qs",
+                "extra_state_pairs",
+                "training_start",
+                "tuning",
             )
             if key in cfg
         },
@@ -165,7 +168,35 @@ def release(data, client=None):
     return report
 
 
-def backtest(data, first_target):
+def _distribution_metrics(rows, counts, name):
+    """Score the predictive distribution before assimilation of the target counts."""
+    import numpy as np
+
+    distributions = [r["count_models"][name] for r in rows]
+
+    def vector(key):
+        return np.asarray([d[key] for d in distributions], dtype=float)
+
+    area = np.asarray([r["area"] for r in rows], dtype=float)
+    y = np.asarray([counts[r["area_id"]] for r in rows], dtype=float)
+    density = y / area
+    residual = density - vector("density")
+    low, high = vector("low"), vector("high")
+    logp, _, _ = core.LatentStateFilter(rows[0]["parameters"]["nodes"]).observe(
+        y, vector("log_baseline"), vector("state_mean"), vector("state_variance")
+    )
+    total = float(np.sum((density - density.mean()) ** 2))
+    return dict(
+        mae_density=float(np.mean(abs(residual))),
+        rmse_density=float(np.sqrt(np.mean(residual**2))),
+        r2_density=float(1 - np.sum(residual**2) / total) if total > 0 else None,
+        log_score=float(logp.mean()),
+        coverage_95=float(np.mean((low <= y) & (y <= high))),
+        interval_width_density=float(np.mean((high - low) / area)),
+    )
+
+
+def backtest(data, first_target, *, workbook_weather=None):
     """Expand the training window. Only the evaluator is given the outcomes."""
     from sklearn.metrics import average_precision_score
 
@@ -176,6 +207,10 @@ def backtest(data, first_target):
     at = instant(cfg["issued_at"])
     step = timedelta(days=cfg["period_days"])
     truth = history(data, end, at, step)
+    if workbook_weather is not None:
+        from .research import archive_weather
+
+        weather = archive_weather(workbook_weather, data)
     periods = []
     for target in range(first_target, end + 1):
         issue = at - step * (end - target + 1)
@@ -184,13 +219,15 @@ def backtest(data, first_target):
             "settings": {**cfg, "origin": target - 1, "issued_at": issue.isoformat()},
         }
         panel, weights, settings = prepare(snapshot)
-        rows = forecast(panel, weights, settings)
+        if workbook_weather is not None:
+            panel = panel.join(weather, on=["area_id", "period"], validate="one_to_one")
+            settings["features"] = settings["features"] + list(core.WEATHER)
+        rows = forecast(panel, weights, settings, with_distributions=True)
         k = settings["k"]
         rank(rows, k)
+        counts = {r["area_id"]: truth[r["area_id"], target]["count"] for r in rows}
         labels = {
-            r["area_id"]: int(
-                truth[r["area_id"], target]["count"] / r["area"] >= settings["threshold"]
-            )
+            r["area_id"]: int(counts[r["area_id"]] / r["area"] >= settings["threshold"])
             for r in rows
         }
         actual = sum(labels.values())
@@ -223,6 +260,8 @@ def backtest(data, first_target):
                     else None
                 ),
             )
+            if name != "mean_density":
+                metrics[name].update(_distribution_metrics(rows, counts, name))
         changes = {
             side: [r["area_id"] for r in rows if r["change"] == side]
             for side in ("entered", "exited")
@@ -233,6 +272,7 @@ def backtest(data, first_target):
         periods.append(
             dict(
                 target_period=target,
+                parameters=rows[0]["parameters"],
                 actual_positive=actual,
                 metrics=metrics,
                 changes=changes,
@@ -244,10 +284,25 @@ def backtest(data, first_target):
     for name in choices:
         totals = [p["metrics"][name] for p in periods]
         summary[name] = {"hits": sum(r["hits"] for r in totals)}
-        for measure in ("ap", "precision", "recall", "brier"):
+        for measure in sorted(totals[0].keys() - {"hits"}):
             valid = [r[measure] for r in totals if r[measure] is not None]
             summary[name]["mean_period_" + measure] = mean(valid) if valid else None
     return {
+        "weather_source": (
+            "workbook_assumed_forecast_unverified"
+            if workbook_weather is not None
+            else "dated_forecasts" if data["feature_groups"].get("forecast") else "excluded"
+        ),
+        "training_start": cfg.get("training_start", 2),
+        "tuning": cfg.get("tuning"),
+        "overlaps_development": (
+            (
+                first_target <= cfg["tuning"]["development_end"]
+                and end >= cfg["tuning"]["first_origin"]
+            )
+            if cfg.get("tuning")
+            else None
+        ),
         "threshold": settings["threshold"],
         "first_target": first_target,
         "periods": periods,
