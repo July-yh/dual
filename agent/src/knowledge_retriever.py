@@ -37,11 +37,11 @@ class KnowledgeRetriever:
             if item is None:
                 item = {
                     "feature": feature,
-                    "risk_factor": f"{feature} 对事故风险存在正向贡献",
+                    "risk_factor": f"{feature} 暂无匹配的知识条目",
                     "dimension": "未分类",
                     "mechanism": "知识库中暂未收录该因素的详细风险机制，建议结合业务经验进一步核验。",
                     "before_suggestion": "结合该指标变化开展重点排查。",
-                    "during_suggestion": "当该指标异常升高时加强监测和预警。",
+                    "during_suggestion": "先核对当前指标的取值及模型贡献方向。",
                     "after_suggestion": "复盘该因素与事故风险之间的关系，补充治理知识。",
                     "monitoring_indicators": [feature]
                 }
@@ -50,7 +50,7 @@ class KnowledgeRetriever:
             merged["feature"] = feature
             merged["shap_value"] = factor.get("shap_value")
             merged["feature_value"] = factor.get("feature_value")
-            merged["effect"] = factor.get("effect", "增加风险")
+            merged["effect"] = factor.get("effect") or "方向待核实"
             merged["rank"] = factor.get("rank")
             results.append(merged)
         return results

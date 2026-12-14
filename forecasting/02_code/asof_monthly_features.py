@@ -19,7 +19,10 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-import dynamic_tweedie_state_space as base
+if __package__:
+    from . import dynamic_tweedie_state_space as base
+else:
+    import dynamic_tweedie_state_space as base
 
 
 MONTHLY_SETTLEMENT = ("月均出车率分布", "日均出行次数", "日均行驶里程")

@@ -1,40 +1,50 @@
-# 电动汽车事故风险预测与空间证据辅助决策
+# RTSRDA-LLM 区域交通事故风险预测与循证决策
 
-本项目面向街道周度道路安全分析。研究主线是估计道路环境和运行条件下的结构风险，识别本地事故历史带来的短期偏离，再结合空间证据和专家知识形成核查任务或候选治理措施。
+当每期只能调查 K 个区域时，哪些区域下一期最可能达到高风险水平？到这些区域后，应先查什么？
 
-## 仓库结构
+[RTSRDA-LLM](rtsrda/) 用 Tweedie–LightGBM 估计当地交通条件下的基础事故密度，将其纳入泊松状态空间模型，根据本地事故历史更新下一期预警。随后核对当地反复出现的事故、道路条件和研究证据，列出核查事项和候选措施。预测概率、排名和入选名单均由程序计算。
 
-| 目录 | 内容 |
-| --- | --- |
-| [forecasting/](forecasting/) | 当前 TGB-SSM 的四个核心文件，包括月末特征、滚动预测和参数搜索 |
-| [agent/](agent/) | Streamlit 页面、空间图与证据包、治理知识草稿、报告校验与相关测试 |
-| [docs/](docs/) | [研究框架与整合计划](docs/research-framework.md)及[治理知识库设计](docs/knowledge-base.md) |
+## 从合成案例开始
 
-当前提交建立统一的代码底座。预测和网页基线可各自运行。网页的离线模型读取仍采用原 MSAB-GWRF 接口。TGB-SSM 预测发布包和智能体接入属于下一阶段，研究计划中的诊断路由与措施审核规则也待实现。
-
-## 运行现有基线
-
-**预测。** 从仓库根目录运行以下命令。将有权使用的街道周面板和邻接表放在 `forecasting/03_data/`，也可用 `--data` 与 `--edges` 指定位置。
+在仓库根目录执行以下命令。示例使用虚构区域、事件和知识记录，默认离线运行，无需密钥或私有数据。
 
 ```sh
-python -m pip install -r forecasting/requirements.txt
+python -m pip install -r forecasting/requirements.txt -r agent/requirements.txt
+python -m rtsrda demo
+python -m streamlit run agent/app.py --server.address 127.0.0.1 --server.port 8517
+```
+
+网页默认打开 `runs/demo/report.json`，可切换区域查看预警依据、跨日事故模式、措施适用条件和现场复核表。其他运行生成的 `report.json` 可从侧栏载入。
+
+用同一份示例输入分别生成下一期预警和历史回测，再执行自动测试。
+
+```sh
+python -m rtsrda run runs/demo/bundle.json --out runs/release
+python -m rtsrda backtest runs/demo/bundle.json --first-target 21 --out runs/backtest
+python -m pytest -q tests
+```
+
+`run` 生成 `report.json`。`backtest` 按历史发布时点重建预测，将实际结果与评分单独写入 `evaluation.json`。合成案例用于验证流程，不能说明模型在真实道路上的表现。
+
+## 接入研究数据
+
+- [运行说明与数据契约](docs/RTSRDA.md)列出输入格式、北京电动汽车事故研究面板的 `beijing` 转换入口及命令参数。
+- [研究框架](docs/research-framework.md)说明模型如何从预警过渡到调查，以及如何区分预测、归因和工程评价。
+- [知识库与工程复核](docs/knowledge-base.md)说明如何导入本地知识、判断适用条件和使用复核记录。
+
+默认由规则生成核查清单。显式使用 `run --llm` 时，程序会把入选区域的相关事故叙述等证据发送到配置的模型端点。先确认数据已脱敏且获准使用该端点。配置示例见 [agent/.env.example](agent/.env.example)。原始记录、真实知识库、复核文件、模型产物和密钥由研究人员本地管理，请勿提交。
+
+## 保留的研究基线
+
+**历史训练和调参。** [forecasting/](forecasting/) 保留原 TGB-SSM 月末特征与 TPE 搜索流程。需另备原始工作簿及邻接表，可通过 `--data` 和 `--edges` 指定。
+
+```sh
 python forecasting/02_code/run_asof_tpe.py --trials 24 --workers 3 --output runs/asof_tpe
 ```
 
-**智能体。** 先在 `agent/files/DATA/` 中准备历史街道面板及 GeoJSON、邻接边表，再在 `agent/model_assets/` 中准备 MSAB-GWRF 离线预测、回测、SHAP 与指标文件。路径和文件名见[原智能体说明](https://github.com/July-yh/risktoanalysis_agent/blob/7cb3c3ce5e334ffb5df37fb7ceaa5e39b90551ed/README.md)。
-
-```sh
-cd agent
-python -m pip install -r requirements.txt
-python -m streamlit run app.py --server.address 127.0.0.1 --server.port 8517
-python -m pytest -q
-```
-
-独立用例可以在公开代码上测试，集成用例需要本地研究数据和模型产物。
+**原智能体。** 在同一网页侧栏选择“MSAB-GWRF 历史基线”。该入口使用原始街道面板、空间文件和离线模型产物，准备方式见[原智能体说明](https://github.com/July-yh/risktoanalysis_agent/blob/7cb3c3ce5e334ffb5df37fb7ceaa5e39b90551ed/README.md)。这些数据与产物不参与新流程。可运行 `python -m pytest -q agent/tests` 检查旧版，部分集成用例需要本地研究数据。
 
 ## 代码来源
 
 - [predictionandgovernance · 33cddff](https://github.com/July-yh/predictionandgovernance/commit/33cddff829027a66b84916d5e9574eed5102683c)
 - [risktoanalysis_agent · 7cb3c3c](https://github.com/July-yh/risktoanalysis_agent/commit/7cb3c3ce5e334ffb5df37fb7ceaa5e39b90551ed)
-
-本仓库公开源代码和研究设计。原始事故与空间数据、训练产物和服务密钥由研究人员本地管理。
