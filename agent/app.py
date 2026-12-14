@@ -1,3 +1,14 @@
+import streamlit as st
+
+st.set_page_config(page_title="区域交通安全研判", page_icon="🚦", layout="wide")
+
+if st.sidebar.radio("分析系统", ["RTSRDA-LLM", "MSAB-GWRF 历史基线"]) == "RTSRDA-LLM":
+    from src.strp_dashboard import render_dashboard
+
+    render_dashboard()
+    st.stop()
+
+# 旧系统仅读取其原有数据，不作为 STRP 预警的回退来源。
 import html
 import json
 import math
@@ -7,14 +18,11 @@ import numpy as np
 import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
-import streamlit as st
 import streamlit.components.v1 as components
 
 from src.demo_service import DecisionDemoService
 from src.entity_utils import display_entity
 
-
-st.set_page_config(page_title="北京交通事故风险决策智能体", page_icon="🚦", layout="wide")
 
 st.markdown(
     """
@@ -416,7 +424,11 @@ def build_holdout_line(holdout):
     return fig
 
 
-service = get_service(SERVICE_CACHE_VERSION)
+try:
+    service = get_service(SERVICE_CACHE_VERSION)
+except FileNotFoundError:
+    st.info("历史基线需要本地面板与 MSAB-GWRF 产物。可切换到 RTSRDA-LLM 查看独立发布的预警。")
+    st.stop()
 status = service.status()
 catalog = pd.DataFrame(service.entity_catalog())
 all_periods = service.periods()

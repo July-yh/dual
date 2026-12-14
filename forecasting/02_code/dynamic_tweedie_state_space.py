@@ -94,10 +94,11 @@ class DataAudit:
     """Validate counts, fixed area, static fields, weeks and panel identifiers."""
 
     @staticmethod
-    def load(path, study):
+    def load(path, study, *, use_workbook_weather=True):
         """Use development history only; derive count/area without editing input."""
         data = pd.read_excel(path)
-        required = {"Name", "Name_1", "日期区间", COUNT, AREA, *SOURCE_STATIC, *DYNAMIC, *WEATHER}
+        weather = WEATHER if use_workbook_weather else ()
+        required = {"Name", "Name_1", "日期区间", COUNT, AREA, *SOURCE_STATIC, *DYNAMIC, *weather}
         if missing := required - set(data):
             raise KeyError(f"Missing declared source fields: {sorted(missing)}")
         if data[["Name", "Name_1"]].isna().any().any():
@@ -117,7 +118,7 @@ class DataAudit:
         n = data.street_id.nunique()
         if data.duplicated(["street_id", "week"]).any() or len(data) != n * study.development_end:
             raise ValueError("Require a complete street x development-week panel")
-        for name in (COUNT, AREA, *SOURCE_STATIC, *DYNAMIC, *WEATHER):
+        for name in (COUNT, AREA, *SOURCE_STATIC, *DYNAMIC, *weather):
             data[name] = pd.to_numeric(data[name], errors="raise")
             if np.isinf(data[name].to_numpy(float)).any():
                 raise ValueError(f"Infinite values in {name}")
@@ -142,12 +143,15 @@ class DataAudit:
             "zero_count_share": float((count == 0).mean()), "area_is_traffic_exposure": False,
             "time_semantics": "User-confirmed 2026-09-29: contemporaneous weather forecasts known before issue; traffic lag1; static known at start",
             "weather_provenance": "User-confirmed forecasts; no independent forecast-archive verification",
-            "missing_predictors": data[list(STATIC + DYNAMIC + WEATHER)].isna().sum().to_dict()}
+            "missing_predictors": data[list(STATIC + DYNAMIC + weather)].isna().sum().to_dict()}
+        if not use_workbook_weather:
+            audit.update(time_semantics="Traffic inputs require issue-time alignment",
+                         weather_provenance="Workbook weather excluded")
         return data.sort_values(["week", "street_id"]).reset_index(drop=True), audit
 
     @staticmethod
-    def weights(path, streets):
-        """Align district/street edges and normalize off-diagonal spatial weights."""
+    def boundaries(path, streets):
+        """Validate and aggregate shared boundary segments once per undirected pair."""
         edges = pd.read_csv(path, encoding="utf-8-sig")
         fields = {"district_a", "street_a", "district_b", "street_b", "shared_boundary_length_m"}
         if not fields.issubset(edges):
@@ -155,13 +159,23 @@ class DataAudit:
         length = edges.shared_boundary_length_m.to_numpy(float)
         if not np.isfinite(length).all() or (length <= 0).any():
             raise ValueError("Invalid edge length")
-        index = {s: i for i, s in enumerate(streets)}
-        weights = np.zeros((len(streets), len(streets)))
+        area_ids, lengths = set(streets), {}
         for edge in edges.itertuples(index=False):
             a, b = f"{edge.district_a}@{edge.street_a}", f"{edge.district_b}@{edge.street_b}"
-            if a in index and b in index and a != b:
-                weights[index[a], index[b]] += edge.shared_boundary_length_m
-                weights[index[b], index[a]] += edge.shared_boundary_length_m
+            if a in area_ids and b in area_ids and a != b:
+                key = tuple(sorted((a, b)))
+                lengths[key] = lengths.get(key, 0.) + float(edge.shared_boundary_length_m)
+        if {s for pair in lengths for s in pair} != area_ids:
+            raise ValueError("Some streets have no matched neighbors")
+        return lengths
+
+    @staticmethod
+    def weights(path, streets):
+        """Align district/street edges and normalize off-diagonal spatial weights."""
+        index = {s: i for i, s in enumerate(streets)}
+        weights = np.zeros((len(streets), len(streets)))
+        for (a, b), length in DataAudit.boundaries(path, streets).items():
+            weights[index[a], index[b]] = weights[index[b], index[a]] = length
         if (weights.sum(axis=1) <= 0).any():
             raise ValueError("Some streets have no matched neighbors")
         weights /= weights.sum(axis=1, keepdims=True)
@@ -301,8 +315,11 @@ def hermite_rule(nodes):
 
 
 def count_threshold(area, threshold):
-    """Convert R >= threshold to the exact integer-count event."""
-    return np.ceil(np.asarray(area) * threshold).astype(np.int64)
+    """Use the same floating-point boundary as count / area >= threshold."""
+    area = np.asarray(area, dtype=float)
+    cutoff = np.ceil(area * threshold).astype(np.int64)
+    # For example, ceil(100 * 0.07) gives 8 even though 7 / 100 >= 0.07.
+    return cutoff - ((cutoff - 1) / area >= threshold) + (cutoff / area < threshold)
 
 
 class LatentStateFilter:
